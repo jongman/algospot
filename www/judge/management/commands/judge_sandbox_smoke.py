@@ -131,6 +131,40 @@ class Command(BaseCommand):
                 raise CommandError(
                     'Compiled run smoke failed: %r' % compiled_result)
 
+            memory_source = smoke / 'memory-limit.c'
+            memory_source.write_text(
+                'volatile unsigned char allocation[192 * 1024 * 1024];\n'
+                'int main(void) { return allocation[0]; }\n',
+                encoding='ascii')
+            memory_source.chmod(0o444)
+            memory_compile = executor.run(
+                image=DEFAULT_TOOLCHAIN_IMAGE,
+                command=(
+                    'gcc', '/work/memory-limit.c',
+                    '-o', '/work/memory-limit'),
+                work_dir=smoke,
+                wall_seconds=10,
+                cpu_seconds=10,
+                memory_bytes=512 * 1024 * 1024,
+                phase='controlled-memory-limit-compile-smoke',
+            )
+            if memory_compile['returncode'] != 0:
+                raise CommandError(
+                    'Memory-limit compile smoke failed: %r' % memory_compile)
+            memory_result = executor.run(
+                image=DEFAULT_TOOLCHAIN_IMAGE,
+                command=('/work/memory-limit',),
+                work_dir=smoke,
+                wall_seconds=2,
+                cpu_seconds=1,
+                memory_bytes=128 * 1024 * 1024,
+                work_read_only=True,
+                phase='controlled-memory-limit-run-smoke',
+            )
+            if not memory_result['oom_killed']:
+                raise CommandError(
+                    'Launch memory limit was not reported: %r' % memory_result)
+
             matrix_sources = {
                 'cpp': '#include <iostream>\nint main(){std::cout << std::cin.rdbuf();}\n',
                 'go': ('package main\nimport ("io"; "os")\n'

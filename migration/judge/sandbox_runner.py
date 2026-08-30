@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import errno
 import json
 import os
 import resource
@@ -64,39 +65,51 @@ def main():
     stdout_path = tempfile.mktemp(prefix='stdout-', dir='/tmp')
     stderr_path = tempfile.mktemp(prefix='stderr-', dir='/tmp')
     timed_out = False
+    memory_limit_exceeded = False
 
     stdin = open(args.input, 'rb') if args.input else open(os.devnull, 'rb')
     stdout = open(stdout_path, 'wb')
     stderr = open(stderr_path, 'wb')
     try:
-        process = subprocess.Popen(
-            args.command,
-            cwd='/work',
-            stdin=stdin,
-            stdout=stdout,
-            stderr=stderr,
-            close_fds=True,
-            env={
-                'HOME': '/tmp',
-                'LANG': 'C.UTF-8',
-                'LC_ALL': 'C.UTF-8',
-                'GOMAXPROCS': '1',
-                'OPENBLAS_NUM_THREADS': '1',
-                'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-                'TMPDIR': '/tmp',
-            },
-            preexec_fn=lambda: child_limits(args),
-        )
-        deadline = started + args.wall_seconds
-        while process.poll() is None and monotonic() < deadline:
-            time.sleep(0.01)
-        if process.poll() is None:
-            timed_out = True
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except OSError:
-                pass
-        returncode = process.wait()
+        try:
+            process = subprocess.Popen(
+                args.command,
+                cwd='/work',
+                stdin=stdin,
+                stdout=stdout,
+                stderr=stderr,
+                close_fds=True,
+                env={
+                    'HOME': '/tmp',
+                    'LANG': 'C.UTF-8',
+                    'LC_ALL': 'C.UTF-8',
+                    'GOMAXPROCS': '1',
+                    'OPENBLAS_NUM_THREADS': '1',
+                    'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+                    'TMPDIR': '/tmp',
+                },
+                preexec_fn=lambda: child_limits(args),
+            )
+        except OSError as exc:
+            if exc.errno != errno.ENOMEM:
+                raise
+            # execve(2) can fail before the submission starts when its static
+            # mappings exceed RLIMIT_AS.  Report that as a contestant memory
+            # failure instead of emitting a traceback that looks like an
+            # infrastructure failure to the controller.
+            memory_limit_exceeded = True
+            returncode = 137
+        else:
+            deadline = started + args.wall_seconds
+            while process.poll() is None and monotonic() < deadline:
+                time.sleep(0.01)
+            if process.poll() is None:
+                timed_out = True
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            returncode = process.wait()
     finally:
         stdin.close()
         stdout.close()
@@ -125,6 +138,7 @@ def main():
             stdout_size >= args.output_bytes
             or stderr_size >= args.output_bytes
         ),
+        'memory_limit_exceeded': memory_limit_exceeded,
     }
     sys.stdout.write(json.dumps(result, sort_keys=True))
     sys.stdout.write('\n')

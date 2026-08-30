@@ -211,7 +211,8 @@ class DisposableContainerExecutor:
                     'Judge monitor returned invalid output: %r' % logs[:500]) from exc
             payload['stdout'] = base64.b64decode(payload.pop('stdout_b64'))
             payload['stderr'] = base64.b64decode(payload.pop('stderr_b64'))
-            payload['oom_killed'] = False
+            payload['oom_killed'] = bool(
+                payload.pop('memory_limit_exceeded', False))
             return payload
         except (APIError, DockerException) as exc:
             raise JudgeInfrastructureError(

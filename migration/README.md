@@ -310,6 +310,9 @@ bounded processes, CPU, memory, files, output, and wall time. Only the compile
 directory is writable during compilation. Run containers receive the compiled
 work directory read-only and exactly one input file; expected output, other
 cases, media, the database, credentials, and the Docker socket are absent.
+If a submission's static mappings exceed its address-space limit before
+`execve` can start it, the sandbox reports a contestant memory-limit failure
+rather than a judge infrastructure failure.
 Special checkers run in another disposable sandbox that cannot reach the
 submission container.
 
