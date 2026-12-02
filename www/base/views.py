@@ -2,7 +2,9 @@
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.http import HttpResponse, HttpResponseForbidden, Http404
+from django.utils.cache import patch_vary_headers
 from algospot.comments_compat import Comment, perform_delete
 from .forms import SettingsForm
 from django.conf import settings as django_settings
@@ -17,16 +19,38 @@ import pygooglechart as pgc
 import json
 from collections import defaultdict
 
+ANON_INDEX_CACHE_KEY = 'base:index:anon:v1'
+ANON_INDEX_CACHE_TIMEOUT = 60
+
 def index(request):
+    cacheable = (
+        request.method in ('GET', 'HEAD')
+        and not request.user.is_authenticated
+        and 'messages' not in request.COOKIES
+    )
+    if cacheable:
+        cached_body = cache.get(ANON_INDEX_CACHE_KEY)
+        if cached_body is not None:
+            response = HttpResponse(
+                cached_body,
+                content_type='text/html; charset=utf-8',
+            )
+            patch_vary_headers(response, ('Cookie',))
+            return response
+
     news_category = Category.objects.get(slug='news')
     recent_news = Post.objects.filter(category=news_category).order_by('-modified_on')[0]
     recent_activity = get_activities_for_user(request.user).exclude(category='solved').order_by("-timestamp")
     recent_activity = recent_activity[:10].all()
-    return render(request, "index.html",
+    response = render(request, "index.html",
                   {'title': '알고스팟에 오신 것을 환영합니다!',
                    'news': recent_news,
                    'actions': recent_activity,
                   })
+    if cacheable and response.status_code == 200:
+        cache.set(ANON_INDEX_CACHE_KEY, response.content, ANON_INDEX_CACHE_TIMEOUT)
+    patch_vary_headers(response, ('Cookie',))
+    return response
 
 
 def list_users(request):
